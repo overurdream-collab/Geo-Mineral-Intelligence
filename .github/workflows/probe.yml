@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [pilot, terrain]
+        script: [pilot, terrain, multidate]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
