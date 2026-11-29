@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [pilot, terrain, multidate, hydrology, seasonal, aster_inventory, landsat, emit_inventory]
+        script: [pilot, terrain, multidate, hydrology, seasonal, aster_inventory, landsat, emit_inventory, hariga_reference]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
