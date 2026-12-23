@@ -1,0 +1,41 @@
+name: EnMAP secondary quality masks
+on:
+  push:
+    paths:
+      - .github/workflows/enmap-secondary-quality.yml
+permissions:
+  contents: read
+jobs:
+  retrieve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          mkdir -p output
+          python - <<'PY'
+          import requests,json,pathlib,concurrent.futures
+          out=pathlib.Path("output")
+          r=requests.get("https://geoservice.dlr.de/eoc/ogc/stac/v1/collections/ENMAP_HSI_L0_QL/items",params={"bbox":"43.68,15.64,43.91,15.86","limit":100},timeout=30);r.raise_for_status()
+          fs=r.json()["features"];jobs=[]
+          for f in fs:
+              if not any(s in f["id"] for s in ("DT0000161934","DT0000208063")):continue
+              for k,v in f["assets"].items():
+                  if k in ("VNIR","SWIR","QUALITY_CLOUD","QUALITY_CLOUDSHADOW","QUALITY_CIRRUS","QUALITY_HAZE","QUALITY_SNOW","QUALITY_CLASSES"):
+                      jobs.append((f["id"],k,v["href"]))
+          def get(t):
+              name,k,u=t
+              try:
+                  rr=requests.get(u,timeout=35);rr.raise_for_status()
+                  d=rr.content
+                  if d[:4] not in (b'II*\x00',b'MM\x00*',b'II+\x00',b'MM\x00+'):raise ValueError("Not TIFF")
+                  p=out/(name+"_"+k+".tif");p.write_bytes(d)
+                  return {"file":p.name,"bytes":len(d)}
+              except Exception as e:return {"id":name,"key":k,"error":str(e)[:200]}
+          with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:s=list(ex.map(get,jobs))
+          (out/"summary.json").write_text(json.dumps(s,indent=2))
+          print(json.dumps({"requested":len(jobs),"saved":sum("file" in x for x in s),"errors":[x for x in s if "error" in x]}))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: enmap-secondary-masks
+          path: output/
