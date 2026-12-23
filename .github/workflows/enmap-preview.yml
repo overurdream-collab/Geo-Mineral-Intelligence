@@ -1,0 +1,40 @@
+name: Regional EnMAP previews
+on:
+  push:
+    paths:
+      - .github/workflows/enmap-preview.yml
+permissions:
+  contents: read
+jobs:
+  previews:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          mkdir -p previews
+          python - <<'PY'
+          import json,pathlib,urllib.request,urllib.parse,concurrent.futures
+          out=pathlib.Path("previews")
+          url="https://geoservice.dlr.de/eoc/ogc/stac/v1/collections/ENMAP_HSI_L0_QL/items?"+urllib.parse.urlencode({"bbox":"43.68,15.64,43.91,15.86","limit":100})
+          fs=json.load(urllib.request.urlopen(url,timeout=35))["features"]
+          tasks=[]
+          for f in fs:
+              if not f["properties"]["datetime"].startswith("2025-11-25"):continue
+              for k in ["VNIR","SWIR"]:
+                  if k in f["assets"]: tasks.append((f["id"],k,f["assets"][k]["href"]))
+          def dl(t):
+              name,k,u=t
+              try:
+                  with urllib.request.urlopen(u,timeout=30) as res:
+                      data=res.read(25000000)
+                  if data[:4] not in (b'II*\x00',b'MM\x00*',b'II+\x00',b'MM\x00+'):raise ValueError("Not TIFF")
+                  p=out/(name+"_"+k+".tif");p.write_bytes(data)
+                  return {"id":name,"type":k,"bytes":len(data),"file":p.name}
+              except Exception as e:return {"id":name,"type":k,"error":str(e)}
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:s=list(ex.map(dl,tasks))
+          (out/"summary.json").write_text(json.dumps(s,indent=2));print(json.dumps(s))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: regional-enmap-previews
+          path: previews/
