@@ -1,0 +1,59 @@
+name: EnMAP alternate levels
+on:
+  push:
+    paths:
+      - .github/workflows/enmap-alternate-levels.yml
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          mkdir -p output
+          python - <<'PY'
+          import requests,json,pathlib,concurrent.futures
+          from urllib.parse import urlsplit
+          out=pathlib.Path("output")
+          base="https://geoservice.dlr.de/eoc/ogc/stac/v1/collections"
+          bbox="43.68,15.64,43.91,15.86"
+          def probe(url):
+              try:
+                  with requests.get(url,headers={"Range":"bytes=0-1023"},timeout=20,stream=True,allow_redirects=False) as r:
+                      return {"status":r.status_code,"type":r.headers.get("Content-Type"),"range":r.headers.get("Content-Range")}
+              except Exception as e:return {"error":str(e)[:250]}
+          def level(name):
+              try:
+                  r=requests.get(base+"/"+name+"/items",params={"bbox":bbox,"limit":100},timeout=30);r.raise_for_status()
+                  d=r.json();fs=d["features"]
+                  (out/(name+".json")).write_text(json.dumps(d))
+                  main=[f for f in fs if "DT0000164842" in f["id"] and "_002_" in f["id"]]
+                  target=(main or fs)
+                  probes={}
+                  if target:
+                      f=target[0]; assets=f.get("assets",{})
+                      keys=[k for k in assets if k.lower() in ("image","vnir","swir","metadata","spectral_image_vnir","spectral_image_swir","quality_cloud","quality_haze","quality_cirrus","quality_cloudshadow","quality_snow","quality_classes")]
+                      def run(k):
+                          u=assets[k]["href"];p=probe(u)
+                          if name.endswith("L0_QL") and k.startswith("QUALITY") and p.get("status") in (200,206):
+                              rr=requests.get(u,timeout=30);rr.raise_for_status()
+                              if rr.content[:4] in (b'II*\x00',b'MM\x00*',b'II+\x00',b'MM\x00+'):
+                                  (out/(k+".tif")).write_bytes(rr.content);p["saved_bytes"]=len(rr.content)
+                          return k,p
+                      with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:probes=dict(ex.map(run,keys))
+                  return name,{"count":len(fs),"ids":[f["id"] for f in fs],"target":target[0]["id"] if target else None,"probes":probes}
+              except Exception as e:return name,{"error":str(e)[:300]}
+          def portal(p):
+              k,u=p
+              return k,probe(u)
+          names=["ENMAP_HSI_L1B","ENMAP_HSI_L1C","ENMAP_HSI_L2A","ENMAP_HSI_L0_QL"]
+          with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+              s=dict(ex.map(level,names))
+              s.update(dict(ex.map(portal,[("EO-Lab","https://explore.eo-lab.org/"),("EOWEB","https://eoweb.dlr.de/egp/"),("planning","https://planning.enmap.org/"),("CODE-DE","https://code-de.org/en/portfolio/enmap-enmap-l2a-hsi")])))
+          print(json.dumps(s));(out/"summary.json").write_text(json.dumps(s,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: enmap-alternate-levels
+          path: output/
