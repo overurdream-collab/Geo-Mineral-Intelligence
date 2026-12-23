@@ -1,0 +1,61 @@
+name: Alternative regional archives
+on:
+  push:
+    paths:
+      - .github/workflows/alternative-archives.yml
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: |
+          mkdir -p alternatives
+          python - <<'PY'
+          import requests, json, pathlib, concurrent.futures
+          out=pathlib.Path('alternatives')
+          box='43.68,15.64,43.91,15.86'
+          urls={
+          'DESIS':'https://geoservice.dlr.de/eoc/ogc/stac/v1/collections/DESIS_HSI_L2A/items?bbox='+box+'&limit=100',
+          'Hyperion':'https://cmr.earthdata.nasa.gov/search/granules.json?collection_concept_id=C1220567951-USGS_LTA&bounding_box='+box+'&page_size=200',
+          'CRESDA':'https://data.cresda.cn/',
+          'SASCloud':'https://www.sasclouds.com/english/normal/',
+          'MADAS':'https://gbank.gsj.jp/madas/map/index.html',
+          'PRISMA':'https://prisma.asi.it/',
+          'HISUI':'https://www.tellusxdp.com/en-us/catalog/data/hisui.html',
+          'Tanager':'https://www.planet.com/data/stac/tanager-core-imagery/catalog.json',
+          'USGS_GED':'https://www.usgs.gov/centers/eros/science/usgs-eros-archive-landsat-atmospheric-auxiliary-data-aster-ged-c2',
+          'USGS_library':'https://www.usgs.gov/labs/spectroscopy-lab/usgs-spectral-library',
+          'DLR_catalog':'https://geoservice.dlr.de/eoc/ogc/stac/v1/collections',
+          'China_archive':'https://data.cresda.com/',
+          'NASA_HISUI_search':'https://cmr.earthdata.nasa.gov/search/collections.json?keyword=HISUI&page_size=20'
+          }
+          def check(kv):
+              k,u=kv
+              try:
+                  res=requests.get(u,timeout=25)
+                  d={'status':res.status_code,'url':res.url,'bytes':len(res.content),'content_type':res.headers.get('Content-Type')}
+                  try:
+                      j=res.json();(out/(k+'.json')).write_text(json.dumps(j))
+                      fs=j.get('features',j.get('feed',{}).get('entry',[]))
+                      d['records']=len(fs);d['hits']=res.headers.get('CMR-Hits',j.get('numberMatched'))
+                      if k=='DESIS' and fs:
+                          d['assets']={}
+                          for a,v in fs[0].get('assets',{}).items():
+                              if 'tif' in v.get('href','').lower():
+                                  try:
+                                      p=requests.get(v['href'],headers={'Range':'bytes=0-1023'},allow_redirects=False,stream=True,timeout=15)
+                                      d['assets'][a]={'status':p.status_code,'type':p.headers.get('Content-Type')};p.close()
+                                  except Exception as e:d['assets'][a]=str(e)[:180]
+                  except ValueError:
+                      (out/(k+'.html')).write_text(res.text[:300000])
+                  return k,d
+              except Exception as e:return k,{'error':str(e)[:300]}
+          with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool: result=dict(pool.map(check,urls.items()))
+          (out/'summary.json').write_text(json.dumps(result,indent=2));print(json.dumps(result))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: alternative-archives
+          path: alternatives/
