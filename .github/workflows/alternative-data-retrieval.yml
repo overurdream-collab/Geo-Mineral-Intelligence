@@ -1,0 +1,74 @@
+name: Alternative data retrieval
+on:
+  push:
+    paths:
+      - .github/workflows/alternative-data-retrieval.yml
+permissions:
+  contents: read
+jobs:
+  retrieve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - run: pip install requests numpy rasterio pyproj
+      - run: |
+          mkdir -p output
+          python - <<'PY'
+          import requests,json,pathlib,concurrent.futures,numpy as np,rasterio
+          from rasterio.warp import reproject,Resampling
+          from rasterio.transform import from_origin
+          from pyproj import Transformer
+          out=pathlib.Path("output")
+          def planet():
+              root=requests.get("https://www.planet.com/data/stac/tanager-core-imagery/catalog.json",timeout=20).json()
+              children=[a["href"] for a in root["links"] if a["rel"]=="child"]
+              def get(u):return requests.get(u,timeout=20).json()
+              with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:cs=list(ex.map(get,children))
+              links=[a["href"] for c in cs for a in c["links"] if a["rel"]=="item"]
+              records=[];errors=[]
+              def item(u):
+                  try:
+                      d=get(u);return {"id":d["id"],"bbox":d.get("bbox"),"geometry":d.get("geometry")}
+                  except Exception as e:return {"error":str(e)}
+              with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:records=list(ex.map(item,links))
+              matches=[d for d in records if d.get("bbox") and d["bbox"][0]<=43.91 and d["bbox"][2]>=43.68 and d["bbox"][1]<=15.86 and d["bbox"][3]>=15.64]
+              (out/"tanager.json").write_text(json.dumps(records))
+              return {"collections":len(cs),"items":len(records),"errors":sum("error" in d for d in records),"intersecting_bbox":matches}
+          def thermal():
+              p={"collections":["landsat-c2-l2"],"bbox":[43.68,15.64,43.91,15.86],"datetime":"2025-01-01T00:00:00Z/2026-12-22T23:59:59Z","query":{"eo:cloud_cover":{"lt":15}},"limit":40}
+              res=requests.post("https://planetarycomputer.microsoft.com/api/stac/v1/search",json=p,timeout=35);res.raise_for_status()
+              fs=res.json()["features"]
+              x,y=Transformer.from_crs(4326,32638,always_xy=True).transform(43.80,15.75);tr=from_origin(x-12000,y+12000,100,100);n=240
+              stack=[];ids=[];errors=[];keyset=[]
+              for f in fs:
+                  a=f["assets"];keyset=list(a)
+                  k=next((k for k in a if k in ("emis","emissivity","st_emis") or "_ST_EMIS." in a[k].get("href","")),None)
+                  if k is None:continue
+                  try:
+                      u=requests.get("https://planetarycomputer.microsoft.com/api/sas/v1/sign",params={"href":a[k]["href"]},timeout=20);u.raise_for_status()
+                      d=np.full((n,n),np.nan,dtype="float32")
+                      with rasterio.open(u.json()["href"]) as ds:reproject(rasterio.band(ds,1),d,dst_transform=tr,dst_crs="EPSG:32638",dst_nodata=np.nan,resampling=Resampling.nearest)
+                      m=a[k].get("raster:bands",[{}])[0];d=d*m.get("scale",.0001)+m.get("offset",0);d[(d<.75)|(d>1)]=np.nan
+                      if np.isfinite(d).mean()<.5:continue
+                      stack.append(d);ids.append(f["id"])
+                      if len(stack)>=3:break
+                  except Exception as e:errors.append(type(e).__name__)
+              if stack:
+                  d=np.nanmedian(stack,axis=0)
+                  with rasterio.open(out/"landsat_emissivity.tif","w",driver="GTiff",height=n,width=n,count=1,dtype="float32",crs="EPSG:32638",transform=tr,nodata=np.nan) as ds:ds.write(d,1)
+                  return {"ids":ids,"coverage":float(np.isfinite(d).mean()),"min":float(np.nanmin(d)),"max":float(np.nanmax(d)),"errors":errors}
+              return {"error":"No usable raster","assets":keyset,"errors":errors}
+          def library():
+              r=requests.get("https://www.sciencebase.gov/catalog/item/586e8c88e4b0f5ce109fccae",params={"format":"json"},timeout=30);r.raise_for_status()
+              d=r.json();(out/"spectral_library_metadata.json").write_text(json.dumps(d));return {"files":[{"name":f.get("name"),"size":f.get("size")} for f in d.get("files",[])]}
+          def run(pair):
+              k,f=pair
+              try:return k,f()
+              except Exception as e:return k,{"error":str(e)[:250]}
+          with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ex:summary=dict(ex.map(run,[("planet",planet),("thermal",thermal),("library",library)]))
+          print(json.dumps(summary));(out/"summary.json").write_text(json.dumps(summary,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: alternative-data
+          path: output/
