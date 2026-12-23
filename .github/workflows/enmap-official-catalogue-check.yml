@@ -1,0 +1,46 @@
+name: EnMAP official catalogue check
+on:
+  push:
+    paths:
+      - .github/workflows/enmap-official-catalogue-check.yml
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - run: |
+          mkdir -p output
+          python - <<'PY'
+          import requests, json, pathlib, concurrent.futures
+          from urllib.parse import urljoin
+          out=pathlib.Path("output")
+          base="https://geoservice.dlr.de/eoc/ogc/stac/v1/collections/ENMAP_HSI_L2A/items"
+          r=requests.get(base,params={"bbox":"43.68,15.64,43.91,15.86","limit":100},timeout=30);r.raise_for_status()
+          fs=r.json()["features"]
+          (out/"catalogue.json").write_text(json.dumps(fs))
+          f=next(f for f in fs if "DT0000164842" in f["id"] and "_002_" in f["id"])
+          routes={"directory":"https://download.geoservice.dlr.de/ENMAP/files/","new_data_portal":"https://eodata.dlr.de/en/datasets/enmap/enmap_l2_hsi","hybiomass_directory":"https://download.geoservice.dlr.de/ENMAP/files/HYBIOMASS/","planning_notice":"https://planning.enmap.org/","spectralearth_directory":"https://download.geoservice.dlr.de/ENMAP/files/SPECTRALEARTH/"}
+          for link in f["links"]:
+              if link.get("title") in ("OpenSearch Atom XML","OpenSearch O&M XML"):
+                  routes[link["title"]]=link["href"]
+          for i,f2 in enumerate(fs):
+              routes["scene_"+str(i)]=f2["assets"]["image"]["href"]
+          def check(pair):
+              k,u=pair
+              try:
+                  is_image=k.startswith("scene_")
+                  with requests.get(u,headers={"Range":"bytes=0-1023"} if is_image else {},timeout=25,stream=True) as rr:
+                      typ=rr.headers.get("Content-Type","")
+                      data=next(rr.iter_content(1024),b"") if is_image else rr.content[:500000]
+                      if not is_image:(out/(k.replace(" ","_").replace("&","")+".txt")).write_bytes(data)
+                      return k,{"status":rr.status_code,"type":typ,"bytes_read":len(data),"tiff":data[:4] in (b"II*\x00",b"MM\x00*",b"II+\x00",b"MM\x00+"),"url":rr.url}
+              except Exception as e:return k,{"error":str(e)[:220]}
+          with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:s=dict(ex.map(check,routes.items()))
+          (out/"summary.json").write_text(json.dumps(s,indent=2));print(json.dumps(s))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: enmap-official-check
+          path: output/
