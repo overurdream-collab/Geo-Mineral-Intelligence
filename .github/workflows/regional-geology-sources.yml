@@ -1,0 +1,40 @@
+name: Regional public geology sources
+on:
+  push:
+    paths:
+      - .github/workflows/regional-geology-sources.yml
+permissions:
+  contents: read
+jobs:
+  retrieve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install requests
+      - run: |
+          mkdir -p geology
+          python - <<'PY'
+          import requests,json,pathlib,concurrent.futures
+          out=pathlib.Path("geology")
+          sources={
+          "wmich":"https://www.esrs.wmich.edu/arcgis/rest/services/Tropical_Cylcones_Project/MapServer/3/query",
+          "usgs":"https://services.arcgis.com/v01gqwM5QqNysAAi/ArcGIS/rest/services/Arabian_Geology/FeatureServer/1/query"}
+          def get(pair):
+              name,url=pair
+              try:
+                  r=requests.get(url,params={"where":"1=1","geometry":"43.65,15.60,43.95,15.90","geometryType":"esriGeometryEnvelope","inSR":4326,"outSR":4326,"outFields":"*","returnGeometry":"true","f":"geojson"},timeout=35)
+                  r.raise_for_status();d=r.json()
+                  if d.get("type")!="FeatureCollection":raise ValueError(str(d)[:300])
+                  (out/(name+".geojson")).write_text(json.dumps(d))
+                  return name,{"count":len(d["features"]),"attributes":[f["properties"] for f in d["features"]][:15]}
+              except Exception as e:return name,{"error":str(e)[:500]}
+          with concurrent.futures.ThreadPoolExecutor(max_workers=2) as p:s=dict(p.map(get,sources.items()))
+          print(json.dumps(s));(out/"summary.json").write_text(json.dumps(s,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: public-regional-geology
+          path: geology/
