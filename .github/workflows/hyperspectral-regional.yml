@@ -1,0 +1,59 @@
+name: Regional hyperspectral inventory
+on:
+  push:
+    paths:
+      - .github/workflows/hyperspectral-regional.yml
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install requests
+      - run: |
+          mkdir -p inventory
+          python - <<'PY'
+          import requests,json,pathlib,concurrent.futures
+          out=pathlib.Path("inventory")
+          bbox="43.68,15.64,43.91,15.86"
+          def query(name):
+              try:
+                  if name.startswith("ENMAP"):
+                      base="https://geoservice.dlr.de/eoc/ogc/stac/v1/collections/"+name+"/items"
+                      r=requests.get(base,params={"bbox":bbox,"limit":100},timeout=40);r.raise_for_status()
+                      d=r.json(); fs=d["features"]
+                      data={"matched":d.get("numberMatched"),"returned":len(fs),"features":[{"id":f["id"],"geometry":f["geometry"],"properties":f["properties"],"assets":f.get("assets",{})} for f in fs],"links":d.get("links",[])}
+                      if fs:
+                          assets=fs[0].get("assets",{})
+                          probes={}
+                          for k,v in assets.items():
+                              if "tif" in v.get("href","").lower():
+                                  h=requests.get(v["href"],headers={"Range":"bytes=0-1023"},stream=True,allow_redirects=False,timeout=15);probes[k]={"status":h.status_code,"type":h.headers.get("Content-Type")};h.close()
+                                  if len(probes)>=2:break
+                          data["asset_probes"]=probes
+                  else:
+                      p={"short_name":name,"bounding_box":bbox,"page_size":200}
+                      if name=="AST_07XT":p["temporal"]="2000-01-01T00:00:00Z,2008-03-31T23:59:59Z"
+                      r=requests.get("https://cmr.earthdata.nasa.gov/search/granules.json",params=p,timeout=45);r.raise_for_status()
+                      fs=r.json()["feed"]["entry"]
+                      data={"matched":r.headers.get("CMR-Hits"),"returned":len(fs),"features":fs}
+                      if fs:
+                          for a in fs[0].get("links",[]):
+                              u=a.get("href","")
+                              if u.startswith("https://") and u.split("?")[0].endswith((".nc",".h5",".hdf",".tif")):
+                                  h=requests.get(u,headers={"Range":"bytes=0-1023"},stream=True,allow_redirects=False,timeout=15);data["asset_probe"]={"status":h.status_code,"type":h.headers.get("Content-Type")};h.close();break
+                  (out/(name+".json")).write_text(json.dumps(data))
+                  return name,{k:v for k,v in data.items() if k not in ("features","links")}
+              except Exception as e:return name,{"error":str(e)[:400]}
+          names=["ENMAP_HSI_L2A","ENMAP_HSI_L0_QL","EMITL2BMIN","EMITL2ARFL","AG100","AST_07XT"]
+          with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex: s=dict(ex.map(query,names))
+          print(json.dumps(s));(out/"summary.json").write_text(json.dumps(s,indent=2))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hyperspectral-inventory
+          path: inventory/
